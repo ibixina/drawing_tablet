@@ -270,7 +270,7 @@ final class StreamClient {
             try {
                 sock = new Socket();
                 sock.setTcpNoDelay(true);
-                sock.setReceiveBufferSize(131072);
+                sock.setReceiveBufferSize(65536);
                 sock.connect(new InetSocketAddress("127.0.0.1", VIDEO_PORT), 1000);
                 videoSocket = sock;
                 OutputStream out = sock.getOutputStream();

@@ -8,6 +8,7 @@ import android.view.Surface;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Locale;
 
 /**
  * Hardware AVC decoder targeting Qualcomm OMX low-latency direct-to-Surface rendering.
@@ -51,8 +52,10 @@ final class VideoDecoder {
     private volatile float currentFps;
     private long fpsWindowStartNs;
     private int fpsWindowFrames;
+    private long lastStatsLogNs;
 
     private long syntheticPtsUs = 1;
+    private byte[] patchedKeyframeBuf = new byte[256 * 1024];
 
     VideoDecoder(Callback callback) {
         this.callback = callback;
@@ -150,6 +153,20 @@ final class VideoDecoder {
             if (c == null) return;
 
             try {
+                byte[] sendData = data;
+                int sendLen = length;
+                if (isKeyframe) {
+                    int needed = length + 64;
+                    if (patchedKeyframeBuf.length < needed) {
+                        patchedKeyframeBuf = new byte[Math.max(needed, patchedKeyframeBuf.length * 2)];
+                    }
+                    int patchedLen = H264SpsPatcher.patchAnnexBKeyframe(data, length, patchedKeyframeBuf);
+                    if (patchedLen > 0) {
+                        sendData = patchedKeyframeBuf;
+                        sendLen = patchedLen;
+                    }
+                }
+
                 int inIdx = c.dequeueInputBuffer(10000);
                 if (inIdx < 0) {
                     droppedCount++;
@@ -164,14 +181,14 @@ final class VideoDecoder {
                     return;
                 }
                 inBuf.clear();
-                if (length > inBuf.remaining()) {
-                    Log.w(TAG, "Frame too large for input buffer: " + length + " > " + inBuf.remaining());
+                if (sendLen > inBuf.remaining()) {
+                    Log.w(TAG, "Frame too large for input buffer: " + sendLen + " > " + inBuf.remaining());
                     droppedCount++;
                     c.queueInputBuffer(inIdx, 0, 0, 0, 0);
                     callback.onRequestKeyframe();
                     return;
                 }
-                inBuf.put(data, 0, length);
+                inBuf.put(sendData, 0, sendLen);
 
                 long pts = syntheticPtsUs++;
                 int slot = (ringIdx++) & (PTS_RING - 1);
@@ -181,7 +198,7 @@ final class VideoDecoder {
                 vpYRing[slot] = vpY;
 
                 int flags = isKeyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
-                c.queueInputBuffer(inIdx, 0, length, pts, flags);
+                c.queueInputBuffer(inIdx, 0, sendLen, pts, flags);
             } catch (Exception e) {
                 Log.e(TAG, "decodeFrame error", e);
                 releaseLocked();
@@ -198,13 +215,14 @@ final class VideoDecoder {
             return false;
         }
 
-        ByteBuffer csd0 = ByteBuffer.wrap(Arrays.copyOfRange(annexB, spsRange[0], spsRange[1]));
+        byte[] spsBytes = H264SpsPatcher.patchSpsWithStartCode(Arrays.copyOfRange(annexB, spsRange[0], spsRange[1]));
+        ByteBuffer csd0 = ByteBuffer.wrap(spsBytes);
         ByteBuffer csd1 = ByteBuffer.wrap(Arrays.copyOfRange(annexB, ppsRange[0], ppsRange[1]));
 
         int w = streamWidth > 0 ? streamWidth : (width > 0 ? width : 2000);
         int h = streamHeight > 0 ? streamHeight : (height > 0 ? height : 1200);
 
-        /* Try aggressive Qualcomm low-latency config first, then standard low-latency, then base */
+        /* Try low-latency Qualcomm config at max supported 1200p operating rate (120), then 60, then base */
         int[] attempts = {0, 1, 2};
         for (int attempt : attempts) {
             MediaCodec c = null;
@@ -215,13 +233,14 @@ final class VideoDecoder {
                 fmt.setByteBuffer("csd-1", csd1.duplicate());
                 fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
                 fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(w * h, 1024 * 1024));
-                if (attempt <= 1) {
-                    fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, 60);
-                    fmt.setInteger("low-latency", 1);
-                }
                 if (attempt == 0) {
+                    fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, 120);
+                    fmt.setInteger("low-latency", 1);
                     fmt.setInteger("vendor.qti-ext-dec-low-latency.enable", 1);
                     fmt.setInteger("vendor.qti-ext-dec-picture-order.enable", 1);
+                } else if (attempt == 1) {
+                    fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, 60);
+                    fmt.setInteger("low-latency", 1);
                 }
                 c.configure(fmt, surface, null, 0);
                 c.start();
@@ -229,11 +248,12 @@ final class VideoDecoder {
                 codec = c;
                 running = true;
                 fpsWindowStartNs = System.nanoTime();
+                lastStatsLogNs = fpsWindowStartNs;
                 fpsWindowFrames = 0;
                 final MediaCodec activeCodec = c;
                 outputThread = new Thread(() -> drainOutputLoop(activeCodec), "DT-DecOut");
                 outputThread.start();
-                Log.i(TAG, "MediaCodec started: " + c.getName() + " " + w + "x" + h + " mode=" + attempt);
+                Log.i(TAG, "MediaCodec started: " + c.getName() + " " + w + "x" + h + " mode=" + attempt + " spsLen=" + spsBytes.length);
                 return true;
             } catch (Exception e) {
                 Log.w(TAG, "MediaCodec configure attempt " + attempt + " failed: " + e.getMessage());
@@ -252,6 +272,7 @@ final class VideoDecoder {
     private void drainOutputLoop(MediaCodec c) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        MediaCodec.BufferInfo nextInfo = new MediaCodec.BufferInfo();
         while (running) {
             int outIdx;
             try {
@@ -263,6 +284,27 @@ final class VideoDecoder {
                 break;
             }
             if (outIdx >= 0) {
+                /* Drain any additional ready frames and render only the newest one to cut display lag. */
+                while (running) {
+                    int nextIdx;
+                    try {
+                        nextIdx = c.dequeueOutputBuffer(nextInfo, 0);
+                    } catch (IllegalStateException e) {
+                        nextIdx = -1;
+                    }
+                    if (nextIdx >= 0) {
+                        try {
+                            c.releaseOutputBuffer(outIdx, false);
+                        } catch (Exception ignored) {
+                        }
+                        outIdx = nextIdx;
+                        info.set(nextInfo.offset, nextInfo.size, nextInfo.presentationTimeUs, nextInfo.flags);
+                        droppedCount++;
+                    } else {
+                        break;
+                    }
+                }
+
                 long outPts = info.presentationTimeUs;
                 long nowNs = System.nanoTime();
                 float vpX = -1f;
@@ -297,6 +339,11 @@ final class VideoDecoder {
                     currentFps = fpsWindowFrames * 1_000_000_000f / elapsed;
                     fpsWindowFrames = 0;
                     fpsWindowStartNs = nowNs;
+                }
+                if (nowNs - lastStatsLogNs >= 2_000_000_000L) {
+                    lastStatsLogNs = nowNs;
+                    Log.i(TAG, String.format(Locale.US, "Decode stats: fps=%.1f decMs=%.2f decoded=%d dropped=%d",
+                            currentFps, avgDecodeMs, decodedCount, droppedCount));
                 }
 
                 if (!firstFrameSeen) {
