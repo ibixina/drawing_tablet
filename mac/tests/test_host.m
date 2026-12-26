@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <time.h>
+#include <unistd.h>
 
 static uint64_t now_us(void) {
     struct timespec ts;
@@ -108,22 +109,40 @@ static void test_display_math(void) {
 static void test_input_injector_state(void) {
     DTInputInjector *inj = [[DTInputInjector alloc] init];
     inj.injectEnabled = NO; /* pure state test without requiring AX */
+    inj.proximityExitDelayMs = 40;
 
     [inj handlePenEventType:DT_INPUT_PEN_HOVER toolType:DT_TOOL_STYLUS macX:100.0 macY:200.0 pressure:0.0f tiltX:0.1f tiltY:-0.2f];
     assert(inj.isInProximity && !inj.isPenDown);
+    assert(inj.proximityEnterCount == 1 && inj.proximityExitCount == 0);
     assert_near(inj.lastMacX, 100.0, 0.001, "hover x");
 
+    /* Android fires HOVER_EXIT right before PEN_DOWN; proximity must not drop. */
+    [inj handlePenEventType:DT_INPUT_PEN_HOVER_EXIT toolType:DT_TOOL_STYLUS macX:100.0 macY:200.0 pressure:0.0f tiltX:0.0f tiltY:0.0f];
+    assert(inj.isInProximity && inj.proximityExitCount == 0);
+
     [inj handlePenEventType:DT_INPUT_PEN_DOWN toolType:DT_TOOL_STYLUS macX:110.0 macY:220.0 pressure:0.6f tiltX:0.2f tiltY:-0.1f];
-    assert(inj.isPenDown && inj.penEventCount == 2);
+    assert(inj.isPenDown && inj.isInProximity);
+    assert(inj.proximityEnterCount == 1 && inj.proximityExitCount == 0);
+
+    /* HOVER_EXIT arriving mid-stroke must be ignored completely. */
+    [inj handlePenEventType:DT_INPUT_PEN_HOVER_EXIT toolType:DT_TOOL_STYLUS macX:110.0 macY:220.0 pressure:0.0f tiltX:0.0f tiltY:0.0f];
+    assert(inj.isPenDown && inj.isInProximity && inj.proximityExitCount == 0);
 
     [inj handlePenEventType:DT_INPUT_PEN_MOVE toolType:DT_TOOL_STYLUS macX:150.0 macY:240.0 pressure:0.8f tiltX:0.2f tiltY:-0.1f];
-    assert(inj.isPenDown && inj.penEventCount == 3);
+    assert(inj.isPenDown);
 
     [inj handlePenEventType:DT_INPUT_PEN_UP toolType:DT_TOOL_STYLUS macX:150.0 macY:240.0 pressure:0.0f tiltX:0.0f tiltY:0.0f];
     assert(!inj.isPenDown && inj.isInProximity);
 
-    [inj handlePenEventType:DT_INPUT_PEN_HOVER_EXIT toolType:DT_TOOL_STYLUS macX:150.0 macY:240.0 pressure:0.0f tiltX:0.0f tiltY:0.0f];
-    assert(!inj.isPenDown && !inj.isInProximity);
+    /* Returning to hover within the debounce window keeps proximity active. */
+    [inj handlePenEventType:DT_INPUT_PEN_HOVER toolType:DT_TOOL_STYLUS macX:152.0 macY:241.0 pressure:0.0f tiltX:0.0f tiltY:0.0f];
+    assert(inj.isInProximity && inj.proximityEnterCount == 1 && inj.proximityExitCount == 0);
+
+    /* After HOVER_EXIT and waiting past debounce delay, proximity exits cleanly once. */
+    [inj handlePenEventType:DT_INPUT_PEN_HOVER_EXIT toolType:DT_TOOL_STYLUS macX:152.0 macY:241.0 pressure:0.0f tiltX:0.0f tiltY:0.0f];
+    assert(inj.isInProximity && inj.proximityExitCount == 0);
+    usleep(90000);
+    assert(!inj.isInProximity && inj.proximityExitCount == 1);
 
     [inj recordPanEvent];
     assert(inj.panEventCount == 1);

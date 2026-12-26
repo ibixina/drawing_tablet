@@ -5,12 +5,15 @@
 @interface DTInputInjector : NSObject
 
 @property (nonatomic, assign) BOOL injectEnabled;
+@property (nonatomic, assign) uint64_t proximityExitDelayMs;
 @property (nonatomic, readonly) BOOL isPenDown;
 @property (nonatomic, readonly) BOOL isInProximity;
 @property (nonatomic, readonly) double lastMacX;
 @property (nonatomic, readonly) double lastMacY;
 @property (nonatomic, readonly) uint64_t penEventCount;
 @property (nonatomic, readonly) uint64_t panEventCount;
+@property (nonatomic, readonly) uint64_t proximityEnterCount;
+@property (nonatomic, readonly) uint64_t proximityExitCount;
 @property (nonatomic, readonly) BOOL hasPenPoint;
 @property (nonatomic, readonly) uint8_t lastPenTool;
 @property (nonatomic, readonly) float lastPenPressure;
