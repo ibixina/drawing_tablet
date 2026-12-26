@@ -17,6 +17,7 @@ typedef void (^DTEncodedFrameHandler)(const uint8_t *annexB,
 
 @property (nonatomic, copy) DTEncodedFrameHandler frameHandler;
 @property (nonatomic, strong) DTInputInjector *inputInjector;
+@property (nonatomic, assign) BOOL showsCursor;
 @property (nonatomic, readonly) BOOL isCapturing;
 @property (nonatomic, readonly) BOOL testPatternMode;
 @property (nonatomic, readonly) double currentFps;

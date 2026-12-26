@@ -88,7 +88,9 @@ typedef struct {
     CVMetalTextureCacheRef _mtlTexCache;
 
     SCStream *_scStream;
+    SCStreamConfiguration *_scConfig;
     BOOL _startingCapture;
+    BOOL _showsCursor;
     uint32_t _capturePixelW;
     uint32_t _capturePixelH;
     uint64_t _patternFrameIdx;
@@ -115,6 +117,7 @@ static void vtOutputCallback(void *outputCallbackRefCon,
     self = [super init];
     if (self) {
         _testPatternMode = testPattern;
+        _showsCursor = NO;
         _stateLock = OS_UNFAIR_LOCK_INIT;
         _captureQueue = dispatch_queue_create("com.drawingtablet.capture", DISPATCH_QUEUE_SERIAL);
         _encodeQueue = dispatch_queue_create("com.drawingtablet.encode", DISPATCH_QUEUE_SERIAL);
@@ -329,22 +332,51 @@ static void vtOutputCallback(void *outputCallbackRefCon,
     return ok;
 }
 
+- (BOOL)showsCursor {
+    os_unfair_lock_lock(&_stateLock);
+    BOOL v = _showsCursor;
+    os_unfair_lock_unlock(&_stateLock);
+    return v;
+}
+
+- (void)setShowsCursor:(BOOL)showsCursor {
+    SCStream *stream = nil;
+    SCStreamConfiguration *cfg = nil;
+    os_unfair_lock_lock(&_stateLock);
+    _showsCursor = showsCursor;
+    stream = _scStream;
+    cfg = _scConfig;
+    if (cfg) {
+        cfg.showsCursor = showsCursor;
+    }
+    os_unfair_lock_unlock(&_stateLock);
+    if (stream && cfg) {
+        [stream updateConfiguration:cfg completionHandler:^(NSError * _Nullable error) {
+            if (error) {
+                NSLog(@"[DT] updateConfiguration showsCursor failed: %@", error);
+            }
+        }];
+    }
+}
+
 - (void)stopCapture {
     if (_patternTimer) {
         dispatch_source_cancel(_patternTimer);
         _patternTimer = nil;
     }
-    if (_scStream) {
-        SCStream *s = _scStream;
-        _scStream = nil;
+    SCStream *s = nil;
+    os_unfair_lock_lock(&_stateLock);
+    s = _scStream;
+    _scStream = nil;
+    _scConfig = nil;
+    _isCapturing = NO;
+    _startingCapture = NO;
+    os_unfair_lock_unlock(&_stateLock);
+    if (s) {
         [s stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
             (void)error;
         }];
     }
-    os_unfair_lock_lock(&_stateLock);
-    _isCapturing = NO;
-    _startingCapture = NO;
-    os_unfair_lock_unlock(&_stateLock);
 }
 
 - (void)stopAll {
@@ -426,7 +458,9 @@ static void vtOutputCallback(void *outputCallbackRefCon,
         cfg.height = pixelH;
         cfg.pixelFormat = kCVPixelFormatType_32BGRA;
         cfg.minimumFrameInterval = CMTimeMake(1, 60);
-        cfg.showsCursor = YES;
+        os_unfair_lock_lock(&selfRef->_stateLock);
+        cfg.showsCursor = selfRef->_showsCursor;
+        os_unfair_lock_unlock(&selfRef->_stateLock);
         cfg.queueDepth = 3;
         cfg.colorSpaceName = kCGColorSpaceSRGB;
 
@@ -443,6 +477,7 @@ static void vtOutputCallback(void *outputCallbackRefCon,
         BOOL stillStarting = selfRef->_startingCapture;
         if (stillStarting) {
             selfRef->_scStream = stream;
+            selfRef->_scConfig = cfg;
         }
         os_unfair_lock_unlock(&selfRef->_stateLock);
         if (!stillStarting) return;
@@ -452,6 +487,7 @@ static void vtOutputCallback(void *outputCallbackRefCon,
                 NSLog(@"[DT] SCStream startCapture failed: %@", startErr);
                 os_unfair_lock_lock(&selfRef->_stateLock);
                 selfRef->_scStream = nil;
+                selfRef->_scConfig = nil;
                 selfRef->_startingCapture = NO;
                 os_unfair_lock_unlock(&selfRef->_stateLock);
                 return;

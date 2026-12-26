@@ -23,6 +23,8 @@
     NSTextField *_axLabel;
     NSButton *_srBtn;
     NSButton *_axBtn;
+    NSButton *_cursorCheckbox;
+    NSMenuItem *_cursorMenuItem;
 
     NSTimer *_uiTimer;
     DTViewportState _viewport;
@@ -119,12 +121,15 @@
     NSMenu *menu = [[NSMenu alloc] init];
     [menu addItemWithTitle:@"Show Status Window" action:@selector(showWindow:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Reset View (Top-Left)" action:@selector(resetView:) keyEquivalent:@"r"].target = self;
+    _cursorMenuItem = [menu addItemWithTitle:@"Show Cursor on Tablet" action:@selector(toggleShowsCursor:) keyEquivalent:@""];
+    _cursorMenuItem.target = self;
+    _cursorMenuItem.state = NSControlStateValueOff;
     [menu addItemWithTitle:@"Launch Tablet App" action:@selector(launchTablet:) keyEquivalent:@""].target = self;
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:@"Quit DrawingTablet" action:@selector(terminate:) keyEquivalent:@"q"];
     _statusItem.menu = menu;
 
-    NSRect frame = NSMakeRect(0, 0, 440, 290);
+    NSRect frame = NSMakeRect(0, 0, 440, 322);
     _window = [[NSWindow alloc] initWithContentRect:frame
                                           styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable)
                                             backing:NSBackingStoreBuffered
@@ -134,29 +139,34 @@
     [_window center];
 
     NSView *cv = _window.contentView;
-    _connLabel = [self makeLabel:@"Waiting for Galaxy Tab S6 Lite over USB..." frame:NSMakeRect(20, 246, 400, 22) bold:YES];
-    _viewportLabel = [self makeLabel:@"1:1 Viewport: waiting for handshake" frame:NSMakeRect(20, 218, 400, 20) bold:NO];
-    _perfLabel = [self makeLabel:@"FPS: -- | Enc: -- ms | Dec: -- ms" frame:NSMakeRect(20, 192, 400, 20) bold:NO];
+    _connLabel = [self makeLabel:@"Waiting for Galaxy Tab S6 Lite over USB..." frame:NSMakeRect(20, 278, 400, 22) bold:YES];
+    _viewportLabel = [self makeLabel:@"1:1 Viewport: waiting for handshake" frame:NSMakeRect(20, 250, 400, 20) bold:NO];
+    _perfLabel = [self makeLabel:@"FPS: -- | Enc: -- ms | Dec: -- ms" frame:NSMakeRect(20, 224, 400, 20) bold:NO];
 
-    NSBox *sep = [[NSBox alloc] initWithFrame:NSMakeRect(20, 174, 400, 2)];
+    NSBox *sep = [[NSBox alloc] initWithFrame:NSMakeRect(20, 206, 400, 2)];
     sep.boxType = NSBoxSeparator;
     [cv addSubview:sep];
 
-    _srLabel = [self makeLabel:@"Screen Recording: checking..." frame:NSMakeRect(20, 134, 240, 22) bold:NO];
-    _srBtn = [[NSButton alloc] initWithFrame:NSMakeRect(268, 130, 152, 28)];
+    _srLabel = [self makeLabel:@"Screen Recording: checking..." frame:NSMakeRect(20, 166, 240, 22) bold:NO];
+    _srBtn = [[NSButton alloc] initWithFrame:NSMakeRect(268, 162, 152, 28)];
     _srBtn.bezelStyle = NSBezelStyleRounded;
     _srBtn.title = @"Allow Screen Rec";
     _srBtn.target = self;
     _srBtn.action = @selector(requestScreenRecording:);
     [cv addSubview:_srBtn];
 
-    _axLabel = [self makeLabel:@"Accessibility (Pen): checking..." frame:NSMakeRect(20, 94, 240, 22) bold:NO];
-    _axBtn = [[NSButton alloc] initWithFrame:NSMakeRect(268, 90, 152, 28)];
+    _axLabel = [self makeLabel:@"Accessibility (Pen): checking..." frame:NSMakeRect(20, 126, 240, 22) bold:NO];
+    _axBtn = [[NSButton alloc] initWithFrame:NSMakeRect(268, 122, 152, 28)];
     _axBtn.bezelStyle = NSBezelStyleRounded;
     _axBtn.title = @"Allow Accessibility";
     _axBtn.target = self;
     _axBtn.action = @selector(requestAccessibility:);
     [cv addSubview:_axBtn];
+
+    _cursorCheckbox = [NSButton checkboxWithTitle:@"Show cursor on tablet" target:self action:@selector(toggleShowsCursor:)];
+    _cursorCheckbox.frame = NSMakeRect(20, 82, 260, 22);
+    _cursorCheckbox.state = NSControlStateValueOff;
+    [cv addSubview:_cursorCheckbox];
 
     NSButton *resetBtn = [[NSButton alloc] initWithFrame:NSMakeRect(20, 28, 146, 32)];
     resetBtn.bezelStyle = NSBezelStyleRounded;
@@ -218,6 +228,17 @@
 - (void)launchTablet:(id)sender {
     (void)sender;
     [_server triggerAdbLaunchApp];
+}
+
+- (void)toggleShowsCursor:(id)sender {
+    BOOL next = !_streamer.showsCursor;
+    if (sender == _cursorCheckbox) {
+        next = (_cursorCheckbox.state == NSControlStateValueOn);
+    }
+    _streamer.showsCursor = next;
+    NSControlStateValue st = next ? NSControlStateValueOn : NSControlStateValueOff;
+    _cursorCheckbox.state = st;
+    _cursorMenuItem.state = st;
 }
 
 - (void)requestScreenRecording:(id)sender {
