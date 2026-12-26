@@ -24,10 +24,16 @@ final class OverlayView extends View {
     private float vpX = 0f;
     private float vpY = 0f;
 
+    private boolean showToast;
+    private String toastText = "";
+    private boolean toastLocked;
+
     private final Paint cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint lockedBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint detailPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint toastTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint vpFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint vpStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
@@ -44,6 +50,10 @@ final class OverlayView extends View {
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(1.5f * d);
 
+        lockedBorderPaint.setColor(0xFF2DD4BF);
+        lockedBorderPaint.setStyle(Paint.Style.STROKE);
+        lockedBorderPaint.setStrokeWidth(1.5f * d);
+
         titlePaint.setColor(0xFFF1F5F9);
         titlePaint.setTextSize(19f * d);
         titlePaint.setTextAlign(Paint.Align.CENTER);
@@ -52,6 +62,11 @@ final class OverlayView extends View {
         detailPaint.setColor(0xFF94A3B8);
         detailPaint.setTextSize(13f * d);
         detailPaint.setTextAlign(Paint.Align.CENTER);
+
+        toastTextPaint.setColor(0xFFF1F5F9);
+        toastTextPaint.setTextSize(14f * d);
+        toastTextPaint.setTextAlign(Paint.Align.CENTER);
+        toastTextPaint.setFakeBoldText(true);
 
         vpFillPaint.setColor(0x552DD4BF);
         vpFillPaint.setStyle(Paint.Style.FILL);
@@ -66,6 +81,7 @@ final class OverlayView extends View {
     void setStatus(String title, String detail) {
         showStatus = true;
         showMinimap = false;
+        showToast = false;
         statusTitle = title != null ? title : "";
         statusDetail = detail != null ? detail : "";
         setVisibility(View.VISIBLE);
@@ -74,7 +90,7 @@ final class OverlayView extends View {
 
     void clearStatus() {
         showStatus = false;
-        if (!showMinimap) {
+        if (!showMinimap && !showToast) {
             setVisibility(View.GONE);
         } else {
             invalidate();
@@ -92,6 +108,7 @@ final class OverlayView extends View {
         this.vpX = vpX;
         this.vpY = vpY;
         if (!showStatus) {
+            showToast = false;
             showMinimap = true;
             setVisibility(View.VISIBLE);
             invalidate();
@@ -100,8 +117,30 @@ final class OverlayView extends View {
 
     void hideMinimap() {
         showMinimap = false;
-        if (!showStatus) {
+        if (!showStatus && !showToast) {
             setVisibility(View.GONE);
+        } else {
+            invalidate();
+        }
+    }
+
+    void showToast(String text, boolean locked) {
+        toastText = text != null ? text : "";
+        toastLocked = locked;
+        if (!showStatus) {
+            showMinimap = false;
+            showToast = true;
+            setVisibility(View.VISIBLE);
+            invalidate();
+        }
+    }
+
+    void hideToast() {
+        showToast = false;
+        if (!showStatus && !showMinimap) {
+            setVisibility(View.GONE);
+        } else {
+            invalidate();
         }
     }
 
@@ -142,6 +181,20 @@ final class OverlayView extends View {
             vpRect.set(left + vx * sx, top + vy * sy, left + (vx + vpW) * sx, top + (vy + vpH) * sy);
             canvas.drawRoundRect(vpRect, 3f * d, 3f * d, vpFillPaint);
             canvas.drawRoundRect(vpRect, 3f * d, 3f * d, vpStrokePaint);
+            return;
+        }
+
+        if (showToast) {
+            float pillW = 148f * d;
+            float pillH = 38f * d;
+            float margin = 20f * d;
+            float left = w - pillW - margin;
+            float top = h - pillH - margin;
+            rect.set(left, top, left + pillW, top + pillH);
+            canvas.drawRoundRect(rect, pillH * 0.5f, pillH * 0.5f, cardPaint);
+            canvas.drawRoundRect(rect, pillH * 0.5f, pillH * 0.5f, toastLocked ? lockedBorderPaint : borderPaint);
+            float baseline = top + (pillH - (toastTextPaint.descent() + toastTextPaint.ascent())) * 0.5f;
+            canvas.drawText(toastText, left + pillW * 0.5f, baseline, toastTextPaint);
         }
     }
 }

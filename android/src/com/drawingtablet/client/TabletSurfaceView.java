@@ -20,11 +20,17 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
     private static final long DOUBLE_TAP_TIMEOUT_MS = 380L;
     private static final float TAP_SLOP_PX = 28f;
     private static final float DOUBLE_TAP_SLOP_PX = 140f;
+    private static final long TWO_FINGER_TAP_MAX_DURATION_MS = 320L;
+    private static final long TWO_FINGER_PAIR_WINDOW_MS = 180L;
+    private static final float TWO_FINGER_TAP_SLOP_PX = 36f;
+    private static final float TWO_FINGER_PAN_DEADZONE_PX = 24f;
 
     interface PanListener {
         void onPanStateChanged(boolean panning, float dxNorm, float dyNorm);
         void onStylusActive();
         void onQuadrantSnap(int quadrant);
+        void onViewLockChanged(boolean locked);
+        void onLockedPanAttempt();
     }
 
     private StreamClient client;
@@ -39,11 +45,21 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
 
     private boolean fingerTracking;
     private boolean panEngaged;
+    private boolean viewLocked;
+    private boolean lockedPanNotified;
     private float lastFingerX;
     private float lastFingerY;
     private float downFingerX;
     private float downFingerY;
     private int lastFingerCount;
+    private int maxValidFingerCount;
+    private boolean twoFingerCandidate;
+    private int twoFingerId0 = -1;
+    private int twoFingerId1 = -1;
+    private float twoFingerDownX0;
+    private float twoFingerDownY0;
+    private float twoFingerDownX1;
+    private float twoFingerDownY1;
     private long fingerDownTimeMs;
     private boolean fingerWasSingleOnly;
     private boolean fingerMovedBeyondTapSlop;
@@ -70,6 +86,10 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
     void setPresentedViewport(float vpX, float vpY) {
         this.frameVpX = vpX;
         this.frameVpY = vpY;
+    }
+
+    boolean isViewLocked() {
+        return viewLocked;
     }
 
     @Override
@@ -104,6 +124,7 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
             if (stylusIdx >= 0) {
                 if (action == MotionEvent.ACTION_HOVER_ENTER) {
                     requestUnbufferedDispatch(event);
+                    resetFingerGestureState();
                     hasPrevTap = false;
                     cancelFingerPan();
                     if (panListener != null) panListener.onStylusActive();
@@ -149,6 +170,7 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
             int tool = toProtocolTool(event.getToolType(stylusIdx));
             stylusActive = true;
             lastStylusTimeMs = SystemClock.uptimeMillis();
+            resetFingerGestureState();
             hasPrevTap = false;
             cancelFingerPan();
             if (panListener != null) panListener.onStylusActive();
@@ -192,14 +214,16 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
             return true;
         }
 
-        /* Strictly ignore fingers for drawing; allow finger panning and double-tap quadrant snaps */
+        /* Strictly ignore fingers for drawing; allow finger panning, double-tap snaps, and 2-finger lock toggle */
         if (canceled || action == MotionEvent.ACTION_CANCEL) {
+            resetFingerGestureState();
             hasPrevTap = false;
             cancelFingerPan();
             return true;
         }
         long nowMs = SystemClock.uptimeMillis();
         if (stylusActive || (nowMs - lastStylusTimeMs) < PALM_REJECT_MS) {
+            resetFingerGestureState();
             hasPrevTap = false;
             cancelFingerPan();
             return true;
@@ -209,20 +233,46 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
         int validCount = 0;
         float sumX = 0f;
         float sumY = 0f;
+        int id0 = -1, id1 = -1;
+        float x0 = 0f, y0 = 0f, x1 = 0f, y1 = 0f;
         int count = event.getPointerCount();
         for (int i = 0; i < count; i++) {
             if (i == skipIdx) continue;
             if (event.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) continue;
             if (event.getTouchMajor(i) > MAX_FINGER_MAJOR_PX) continue;
-            sumX += event.getX(i);
-            sumY += event.getY(i);
+            float px = event.getX(i);
+            float py = event.getY(i);
+            if (validCount == 0) {
+                id0 = event.getPointerId(i);
+                x0 = px;
+                y0 = py;
+            } else if (validCount == 1) {
+                id1 = event.getPointerId(i);
+                x1 = px;
+                y1 = py;
+            }
+            sumX += px;
+            sumY += py;
             validCount++;
         }
 
         if (action == MotionEvent.ACTION_UP || validCount == 0) {
             if (action == MotionEvent.ACTION_UP &&
+                twoFingerCandidate &&
+                maxValidFingerCount == 2 &&
+                !panEngaged &&
+                (nowMs - fingerDownTimeMs) <= TWO_FINGER_TAP_MAX_DURATION_MS) {
+                viewLocked = !viewLocked;
+                hasPrevTap = false;
+                Log.i(TAG, "Two-finger tap viewLocked=" + viewLocked);
+                if (panListener != null) {
+                    panListener.onViewLockChanged(viewLocked);
+                }
+            } else if (!viewLocked &&
+                action == MotionEvent.ACTION_UP &&
                 fingerTracking &&
                 fingerWasSingleOnly &&
+                maxValidFingerCount == 1 &&
                 !panEngaged &&
                 !fingerMovedBeyondTapSlop &&
                 (nowMs - fingerDownTimeMs) <= TAP_MAX_DURATION_MS &&
@@ -250,6 +300,7 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
             } else if (action == MotionEvent.ACTION_UP && (panEngaged || fingerMovedBeyondTapSlop || !fingerWasSingleOnly)) {
                 hasPrevTap = false;
             }
+            resetFingerGestureState();
             cancelFingerPan();
             return true;
         }
@@ -260,14 +311,28 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
         if (!fingerTracking || action == MotionEvent.ACTION_DOWN) {
             fingerTracking = true;
             panEngaged = false;
+            lockedPanNotified = false;
             downFingerX = cx;
             downFingerY = cy;
             lastFingerX = cx;
             lastFingerY = cy;
             lastFingerCount = validCount;
+            maxValidFingerCount = validCount;
             fingerDownTimeMs = nowMs;
             fingerWasSingleOnly = (validCount == 1);
-            fingerMovedBeyondTapSlop = false;
+            fingerMovedBeyondTapSlop = (validCount > 1);
+            twoFingerCandidate = (validCount == 2);
+            if (twoFingerCandidate) {
+                twoFingerId0 = id0;
+                twoFingerDownX0 = x0;
+                twoFingerDownY0 = y0;
+                twoFingerId1 = id1;
+                twoFingerDownX1 = x1;
+                twoFingerDownY1 = y1;
+                hasPrevTap = false;
+            } else if (validCount > 2) {
+                hasPrevTap = false;
+            }
             return true;
         }
 
@@ -276,11 +341,47 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
             lastFingerX = cx;
             lastFingerY = cy;
             lastFingerCount = validCount;
-            if (validCount > 1) {
+            if (validCount > maxValidFingerCount) {
+                maxValidFingerCount = validCount;
+            }
+            if (!panEngaged) {
+                downFingerX = cx;
+                downFingerY = cy;
+            }
+            if (validCount == 2 && maxValidFingerCount == 2 && !panEngaged && !twoFingerCandidate &&
+                (nowMs - fingerDownTimeMs) <= TWO_FINGER_PAIR_WINDOW_MS) {
+                twoFingerCandidate = true;
+                twoFingerId0 = id0;
+                twoFingerDownX0 = x0;
+                twoFingerDownY0 = y0;
+                twoFingerId1 = id1;
+                twoFingerDownX1 = x1;
+                twoFingerDownY1 = y1;
+                hasPrevTap = false;
+                fingerWasSingleOnly = false;
+                fingerMovedBeyondTapSlop = true;
+            } else if (validCount > 2) {
+                twoFingerCandidate = false;
+                hasPrevTap = false;
+                fingerWasSingleOnly = false;
+                fingerMovedBeyondTapSlop = true;
+            } else if (validCount > 1) {
+                hasPrevTap = false;
                 fingerWasSingleOnly = false;
                 fingerMovedBeyondTapSlop = true;
             }
             return true;
+        }
+
+        if (twoFingerCandidate && action == MotionEvent.ACTION_MOVE) {
+            int p0 = event.findPointerIndex(twoFingerId0);
+            if (p0 >= 0 && Math.hypot(event.getX(p0) - twoFingerDownX0, event.getY(p0) - twoFingerDownY0) > TWO_FINGER_TAP_SLOP_PX) {
+                twoFingerCandidate = false;
+            }
+            int p1 = event.findPointerIndex(twoFingerId1);
+            if (p1 >= 0 && Math.hypot(event.getX(p1) - twoFingerDownX1, event.getY(p1) - twoFingerDownY1) > TWO_FINGER_TAP_SLOP_PX) {
+                twoFingerCandidate = false;
+            }
         }
 
         if (!fingerMovedBeyondTapSlop &&
@@ -290,12 +391,26 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
 
         if (!panEngaged) {
             float dist = (float) Math.hypot(cx - downFingerX, cy - downFingerY);
-            if (dist >= PAN_DEADZONE_PX) {
+            float deadzone = (validCount >= 2 || maxValidFingerCount >= 2) ? TWO_FINGER_PAN_DEADZONE_PX : PAN_DEADZONE_PX;
+            if (dist >= deadzone) {
                 panEngaged = true;
+                twoFingerCandidate = false;
                 hasPrevTap = false;
                 lastFingerX = cx;
                 lastFingerY = cy;
             }
+            return true;
+        }
+
+        if (viewLocked) {
+            if (!lockedPanNotified) {
+                lockedPanNotified = true;
+                if (panListener != null) {
+                    panListener.onLockedPanAttempt();
+                }
+            }
+            lastFingerX = cx;
+            lastFingerY = cy;
             return true;
         }
 
@@ -317,8 +432,16 @@ final class TabletSurfaceView extends SurfaceView implements SurfaceHolder.Callb
         return true;
     }
 
+    private void resetFingerGestureState() {
+        twoFingerCandidate = false;
+        twoFingerId0 = -1;
+        twoFingerId1 = -1;
+        maxValidFingerCount = 0;
+        lockedPanNotified = false;
+    }
+
     private void cancelFingerPan() {
-        if (panEngaged && panListener != null) {
+        if (panEngaged && !viewLocked && panListener != null) {
             panListener.onPanStateChanged(false, 0f, 0f);
         }
         fingerTracking = false;

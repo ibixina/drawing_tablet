@@ -17,6 +17,7 @@ Built and tested with a MacBook Air (Apple M5) and a Samsung Galaxy Tab S6 Lite 
 - **S Pen / Stylus**: draw, hover, and erase.
 - **Finger drag**: pan the visible section of your Mac screen.
 - **Finger double-tap in any corner**: snap the view to that corner (top-left, top-right, bottom-left, bottom-right).
+- **Two-finger tap**: lock or unlock the current view position (disables panning and corner snaps while locked).
 
 ## Requirements
 

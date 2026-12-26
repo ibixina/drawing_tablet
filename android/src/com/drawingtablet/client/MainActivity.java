@@ -21,9 +21,10 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     private VideoDecoder decoder;
     private StreamClient client;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final Runnable hideMinimapTask = () -> {
+    private final Runnable hideTransientOverlayTask = () -> {
         if (overlayView != null) {
             overlayView.hideMinimap();
+            overlayView.hideToast();
         }
     };
 
@@ -124,7 +125,8 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     @Override
     public void onDisconnected() {
         mainHandler.post(() -> {
-            mainHandler.removeCallbacks(hideMinimapTask);
+            mainHandler.removeCallbacks(hideTransientOverlayTask);
+            overlayView.hideToast();
             overlayView.setStatus("Waiting for Mac Host...", "Reconnecting over USB...");
         });
     }
@@ -176,18 +178,19 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         if (panning) {
             curVpX = Math.max(0f, Math.min(curVpX - dxNorm * vpW, Math.max(0f, macW - vpW)));
             curVpY = Math.max(0f, Math.min(curVpY - dyNorm * vpH, Math.max(0f, macH - vpH)));
-            mainHandler.removeCallbacks(hideMinimapTask);
+            mainHandler.removeCallbacks(hideTransientOverlayTask);
             overlayView.showMinimapAt(curVpX, curVpY);
         } else {
-            mainHandler.removeCallbacks(hideMinimapTask);
-            mainHandler.postDelayed(hideMinimapTask, 800L);
+            mainHandler.removeCallbacks(hideTransientOverlayTask);
+            mainHandler.postDelayed(hideTransientOverlayTask, 800L);
         }
     }
 
     @Override
     public void onStylusActive() {
-        mainHandler.removeCallbacks(hideMinimapTask);
+        mainHandler.removeCallbacks(hideTransientOverlayTask);
         overlayView.hideMinimap();
+        overlayView.hideToast();
     }
 
     @Override
@@ -197,8 +200,22 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         curVpX = (quadrant & 1) != 0 ? maxX : 0f;
         curVpY = (quadrant & 2) != 0 ? maxY : 0f;
         surfaceView.setPresentedViewport(curVpX, curVpY);
-        mainHandler.removeCallbacks(hideMinimapTask);
+        mainHandler.removeCallbacks(hideTransientOverlayTask);
         overlayView.showMinimapAt(curVpX, curVpY);
-        mainHandler.postDelayed(hideMinimapTask, 800L);
+        mainHandler.postDelayed(hideTransientOverlayTask, 800L);
+    }
+
+    @Override
+    public void onViewLockChanged(boolean locked) {
+        mainHandler.removeCallbacks(hideTransientOverlayTask);
+        overlayView.showToast(locked ? "View Locked" : "View Unlocked", locked);
+        mainHandler.postDelayed(hideTransientOverlayTask, 900L);
+    }
+
+    @Override
+    public void onLockedPanAttempt() {
+        mainHandler.removeCallbacks(hideTransientOverlayTask);
+        overlayView.showToast("View Locked", true);
+        mainHandler.postDelayed(hideTransientOverlayTask, 900L);
     }
 }
